@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Schattenstaffel | Auswahlverfahren</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&family=Urbanist:wght@300;400;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
+        import { getFirestore, doc, setDoc, onSnapshot, collection, query } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+
+        // Firebase Setup
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : { 
+            apiKey: "preview-only", 
+            authDomain: "preview.firebaseapp.com",
+            projectId: "preview-project"
+        };
+        
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'shadow-v2-final';
+        
+        let app, auth, db;
+        let currentUser = null;
+        let userData = { rank: '', id: '', name: '' };
+        let appState = 'intro'; 
+        let userAnswers = new Array(21).fill(null);
+        let currentIdx = 0;
+        let timeLeft = 10 * 60;
+        let isSubmitted = false;
+        let isLocked = false;
+        let isAdminMode = sessionStorage.getItem('isAdmin') === 'true';
+        let adminTab = 'logs';
+        
+        // Demo-Daten für den Editor-Modus (werden durch echte Daten ersetzt wenn vorhanden)
+        let allResults = [
+            { id: '1', userData: {rank: 'Kadett', name: 'Zek'}, score: 18, total: 21, timestamp: Date.now() - 500000 },
+            { id: '2', userData: {rank: 'Petty Officer', name: 'Jax'}, score: 15, total: 21, timestamp: Date.now() - 1000000 }
+        ];
+
+        const ADMIN_PASS = "shadow927465";
+
+        const questions = [
+            { q: "Wer leitet das Verfahren und trägt die Rufkennung 'Schatten 1'?", a: ["SDO Spark", "CPO Kaze", "LT Comeback", "ENS Dart"], c: 1 },
+            { q: "Welcher Hersteller produziert den BTL-B Y-Wing?", a: ["Kuat-Triebwerkswerften", "Incom-Gesellschaft", "Koensayr-Produktionsgesellschaft", "Sienar-Flottensysteme"], c: 2 },
+            { q: "Wie viele Protonentorpedos kann ein BTL-B insgesamt mitführen?", a: ["6 Torpedos", "10 Torpedos", "12 Torpedos", "8 Torpedos"], c: 2 },
+            { q: "Was ist das Protokoll, wenn der Bombenschacht klemmt?", a: ["Sofortiger Abbruch", "Einsatz der Protonentorpedos", "Manueller Ausstieg", "Rammen des Ziels"], c: 1 },
+            { q: "Welchen Rang benötigt man mindestens für die Flugfreigabe?", a: ["Kadett", "Senior Petty Officer", "Crewman", "Petty Officer"], c: 1 },
+            { q: "Wer steuert den 360-Grad-Ionenturm im BTL-B?", a: ["Der Pilot", "Der Astromech", "Der Gunner", "Bodenstation"], c: 2 },
+            { q: "Was bedeutet der Funkcode '10-4'?", a: ["Notfall", "Verstanden / Bestätigt", "Feindkontakt", "Rückzug"], c: 1 },
+            { q: "Wie viele aktive Plätze (inkl. Droide) hat der Bomber?", a: ["2 Plätze", "3 Plätze", "1 Platz", "4 Plätze"], c: 1 },
+            { q: "Was ist die Standard-Formation beim Anflug?", a: ["Kreis-Formation", "V-Formation (Victory)", "Einfache Linie", "Keine Formation"], c: 1 },
+            { q: "Wie reagiert man bei Ausfall beider Haupttriebwerke?", a: ["Schleudersitz nutzen", "Notstrom & Gleitflug", "Droide rausschicken", "Funkstille"], c: 1 },
+            { q: "Was ist die Höchstgeschwindigkeit des Y-Wings im All?", a: ["800 km/h", "1000 km/h", "1200 km/h", "950 km/h"], c: 1 },
+            { q: "Wofür steht die Abkürzung 'BTL' in der Bezeichnung?", a: ["Bombing-Target-Laser", "Basic Tactical Lander", "Bezeichnung ohne Bedeutung", "B-Type Light"], c: 2 },
+            { q: "Wo befindet sich der Astromech-Slot beim BTL-B?", a: ["Hinter dem Cockpit", "Unter dem Rumpf", "Im linken Triebwerk", "Zwischen den Triebwerken"], c: 0 },
+            { q: "Welches Gas nutzen die Ionenkanonen?", a: ["Tibanna", "Xenon", "Isotop-5", "Kryo"], c: 0 },
+            { q: "Was ist die primäre Bewaffnung gegen feindliche Jäger?", a: ["Protonentorpedos", "Laserkanonen & Ionenturm", "Bomben", "Schilde"], c: 1 },
+            { q: "Wie verhält man sich bei einem 'Code 0'?", a: ["Vollgas", "Gefechtsbereitschaft", "Sofortige Landung", "Funkstille"], c: 1 },
+            { q: "Welche Farbe haben die primären Schatten-Markierungen?", a: ["Blau", "Gelb", "Rot", "Schwarz"], c: 1 },
+            { q: "Wie nennt man den Hyperraumantrieb des Y-Wings?", a: ["Klasse 1.0", "Klasse 2.0", "Klasse 0.5", "Klasse 4.0"], c: 1 },
+            { q: "Welches System regeneriert die Schilde?", a: ["Deflektor-Generator", "Triebwerk", "Batterie", "Astromech"], c: 0 },
+            { q: "Was ist die Hauptaufgabe eines Bombers?", a: ["Dogfight", "Zerstörung schwerer Ziele", "Truppentransport", "Aufklärung"], c: 1 },
+            { q: "Wie lautet das Motto bei Systemausfall?", a: ["Aufgeben", "Ruhe bewahren & Protokoll", "Panik", "Abspringen"], c: 1 }
+        ];
+
+        async function init() {
+            render();
+            startTimer();
+
+            if (firebaseConfig.apiKey !== "preview-only") {
+                try {
+                    app = initializeApp(firebaseConfig);
+                    auth = getAuth(app);
+                    db = getFirestore(app);
+
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+
+                    onAuthStateChanged(auth, (u) => {
+                        currentUser = u;
+                        if (currentUser) {
+                            setupSync();
+                            restoreUserState();
+                            listenToResults();
+                        }
+                    });
+                } catch (e) { console.warn("Firebase Init Fehler:", e); }
+            }
+        }
+
+        function restoreUserState() {
+            if (!db || !currentUser) return;
+            const ref = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'state', 'quiz');
+            onSnapshot(ref, (snap) => {
+                if (snap.exists()) {
+                    const data = snap.data();
+                    userAnswers = data.answers || userAnswers;
+                    userData = data.userData || userData;
+                    isSubmitted = data.submitted || false;
+                    if(isSubmitted) appState = 'submitted';
+                    else if (data.userData && data.userData.name) appState = 'quiz';
+                    render();
+                }
+            }, (err) => console.log("State Sync Error:", err));
+        }
+
+        function setupSync() {
+            if (!db) return;
+            const statusRef = doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'status');
+            onSnapshot(statusRef, (snap) => {
+                if (snap.exists()) {
+                    isLocked = snap.data().locked;
+                    const lockScreen = document.getElementById('lock-screen');
+                    if (lockScreen) lockScreen.style.display = (isLocked && !isAdminMode) ? 'flex' : 'none';
+                }
+            });
+        }
+
+        function listenToResults() {
+            if (!db) return;
+            const colRef = collection(db, 'artifacts', appId, 'public', 'data', 'all_submissions');
+            onSnapshot(colRef, (snap) => {
+                const results = snap.docs.map(d => ({id: d.id, ...d.data()}));
+                if (results.length > 0) {
+                    allResults = results; // Überschreibe Demo-Daten mit echten Daten
+                    render();
+                }
+            }, (err) => console.log("Listen Error:", err));
+        }
+
+        function startTimer() {
+            setInterval(() => {
+                if (appState !== 'quiz' || isLocked) return;
+                if (timeLeft <= 0) { autoSubmit(); return; }
+                timeLeft--;
+                const min = Math.floor(timeLeft / 60);
+                const sec = timeLeft % 60;
+                const el = document.getElementById('timer');
+                if (el) el.innerText = `${min}:${sec < 10 ? '0' : ''}${sec}`;
+            }, 1000);
+        }
+
+        window.updateUserData = (key, val) => {
+            userData[key] = val.trim();
+            const startBtn = document.getElementById('start-test-btn');
+            if(startBtn) startBtn.disabled = !(userData.rank && userData.id && userData.name);
+        };
+
+        window.startQuiz = () => { appState = 'quiz'; saveProgress(); render(); };
+
+        window.select = (i) => {
+            if (isSubmitted || (isLocked && !isAdminMode)) return;
+            userAnswers[currentIdx] = i;
+            render();
+            saveProgress();
+        };
+
+        window.move = (dir) => { currentIdx += dir; render(); };
+
+        async function saveProgress() {
+            if (!db || !currentUser) return;
+            try {
+                let score = 0;
+                userAnswers.forEach((a, i) => { if(a === questions[i].c) score++; });
+                const ref = doc(db, 'artifacts', appId, 'users', currentUser.uid, 'state', 'quiz');
+                await setDoc(ref, { answers: userAnswers, userData, submitted: isSubmitted, lastUpdate: Date.now() });
+                if (isSubmitted) {
+                    const publicRef = doc(db, 'artifacts', appId, 'public', 'data', 'all_submissions', currentUser.uid);
+                    await setDoc(publicRef, { 
+                        userId: currentUser.uid, userData, score, total: questions.length, timestamp: Date.now()
+                    });
+                }
+            } catch (e) { console.error(e); }
+        }
+
+        async function autoSubmit() {
+            isSubmitted = true; appState = 'submitted'; render(); await saveProgress();
+        }
+
+        window.showSubmitModal = () => document.getElementById('custom-confirm-modal').style.display = 'flex';
+        window.closeSubmitModal = () => document.getElementById('custom-confirm-modal').style.display = 'none';
+        window.confirmSubmit = async () => {
+            closeSubmitModal(); isSubmitted = true; appState = 'submitted'; render(); await saveProgress();
+        };
+
+        window.openAdminModal = () => document.getElementById('admin-login-modal').style.display = 'flex';
+        window.closeAdminModal = () => document.getElementById('admin-login-modal').style.display = 'none';
+        window.checkAdminPw = () => {
+            if (document.getElementById('admin-pw-input').value === ADMIN_PASS) {
+                isAdminMode = true; sessionStorage.setItem('isAdmin', 'true');
+                closeAdminModal(); render();
+            } else {
+                document.getElementById('admin-error').innerText = "ZUGRIFF VERWEIGERT";
+            }
+        };
+
+        window.setLock = async (val) => {
+            if(!db) return;
+            await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'status'), { locked: val });
+        };
+
+        window.exitAdmin = () => { isAdminMode = false; sessionStorage.removeItem('isAdmin'); render(); };
+        window.switchAdminTab = (tab) => { adminTab = tab; render(); };
+
+        function render() {
+            const body = document.getElementById('quiz-body');
+            if (!body) return;
+
+            if (isAdminMode) {
+                let content = '';
+                if(adminTab === 'logs') {
+                    content = `<div class="results-list">
+                        ${allResults.sort((a,b) => b.timestamp - a.timestamp).map(r => `
+                            <div class="result-item-expandable">
+                                <div class="row-between">
+                                    <div class="user-info">
+                                        <span class="user-rank">${r.userData?.rank || '---'}</span>
+                                        <span class="user-name">${r.userData?.name || 'Unbekannt'}</span>
+                                    </div>
+                                    <div class="score-pill">${r.score} / ${r.total}</div>
+                                </div>
+                                <div class="timestamp-label">${new Date(r.timestamp).toLocaleString()}</div>
+                            </div>
+                        `).join('')}
+                    </div>`;
+                } else {
+                    const sorted = [...allResults].sort((a,b) => b.score - a.score);
+                    content = `<div class="ranking-list"><table class="ranking-table">
+                        <thead><tr><th>#</th><th>PILOT</th><th>ERGEBNIS</th></tr></thead>
+                        <tbody>${sorted.map((r, i) => `
+                            <tr>
+                                <td class="rank-cell">#${i+1}</td>
+                                <td>${r.userData?.rank} ${r.userData?.name}</td>
+                                <td class="score-cell">${r.score} PKT</td>
+                            </tr>
+                        `).join('')}</tbody>
+                    </table></div>`;
+                }
+                body.innerHTML = `<div class="admin-view">
+                    <div class="admin-header"><h2>ADMIN PANEL</h2><button class="btn logout-btn" onclick="exitAdmin()">LOGOUT</button></div>
+                    <div class="admin-tabs">
+                        <button class="tab-btn ${adminTab === 'logs' ? 'active' : ''}" onclick="switchAdminTab('logs')">AKTIVITÄT</button>
+                        <button class="tab-btn ${adminTab === 'ranking' ? 'active' : ''}" onclick="switchAdminTab('ranking')">BESTENLISTE</button>
+                    </div>
+                    <div class="admin-control-box">
+                        <button class="btn lock-btn" onclick="setLock(true)">SPERREN</button>
+                        <button class="btn unlock-btn" onclick="setLock(false)">FREIGEBEN</button>
+                    </div>
+                    <div class="content-scroll">${content}</div>
+                </div>`;
+                return;
+            }
+
+            if (appState === 'intro') {
+                body.innerHTML = `<div class="intro-view">
+                    <i class="fa-solid fa-shuttle-space" style="font-size: 50px; color: var(--gold); margin-bottom: 20px;"></i>
+                    <h2 style="font-family:Orbitron; color:white;">PILOTEN-REGISTRIERUNG</h2>
+                    <div class="input-group"><label>DIENSTRANG</label><input type="text" placeholder="z.B. Kadett" oninput="updateUserData('rank', this.value)"></div>
+                    <div class="input-group"><label>DIENST-ID</label><input type="text" placeholder="z.B. 12-3456" oninput="updateUserData('id', this.value)"></div>
+                    <div class="input-group"><label>NAME</label><input type="text" placeholder="Name" oninput="updateUserData('name', this.value)"></div>
+                    <button id="start-test-btn" class="btn gold" style="width:100%; margin-top:20px; padding:15px;" disabled onclick="startQuiz()">TEST STARTEN</button>
+                </div>`;
+            } else if (appState === 'submitted') {
+                body.innerHTML = `<div class="result-view" style="text-align:center; padding:40px;">
+                    <i class="fa-solid fa-check-double" style="font-size: 60px; color:var(--correct);"></i>
+                    <h2 style="font-family:Orbitron; color:white; margin-top:20px;">DATEN ÜBERMITTELT</h2>
+                    <p>Dein Ergebnis wurde in der Datenbank gespeichert.</p>
+                </div>`;
+            } else {
+                const q = questions[currentIdx];
+                body.innerHTML = `
+                    <div class="q-meta"><span>FRAGE ${currentIdx + 1} / ${questions.length}</span><div class="bar"><div class="fill" style="width:${(currentIdx+1)/questions.length*100}%"></div></div></div>
+                    <div class="q-text">${q.q}</div>
+                    <div class="options">${q.a.map((opt, i) => `<div class="opt ${userAnswers[currentIdx] === i ? 'active' : ''}" onclick="select(${i})"><div class="dot"></div> ${opt}</div>`).join('')}</div>
+                    <div class="nav"><button class="btn" onclick="move(-1)" ${currentIdx === 0 ? 'disabled' : ''}>ZURÜCK</button>${currentIdx === questions.length - 1 ? `<button class="btn gold" onclick="showSubmitModal()">BEENDEN</button>` : `<button class="btn" onclick="move(1)">WEITER</button>`}</div>`;
+            }
+        }
+
+        window.addEventListener('DOMContentLoaded', init);
+    </script>
+    <style>
+        :root { --gold: #d4af37; --bg: #030712; --card: #111827; --border: #1f2937; --wrong: #ef4444; --correct: #22c55e; }
+        body { background: var(--bg); color: #9ca3af; font-family: 'Urbanist', sans-serif; display: flex; flex-direction: column; align-items: center; min-height: 100vh; margin: 0; padding: 20px; }
+        .container { width: 100%; max-width: 700px; background: var(--card); border: 1px solid var(--border); padding: 30px; border-radius: 8px; box-sizing: border-box; margin-top: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); }
+        .header { width: 100%; max-width: 700px; display: flex; justify-content: space-between; font-family: 'Orbitron'; font-size: 11px; letter-spacing: 1px; color: #4b5563; }
+        .timer { color: var(--gold); }
+        .intro-view { text-align: center; max-width: 400px; margin: 0 auto; }
+        .input-group { text-align: left; margin-bottom: 15px; }
+        .input-group label { display: block; font-family: 'Orbitron'; font-size: 10px; color: var(--gold); margin-bottom: 5px; }
+        .input-group input { width: 100%; background: #000; border: 1px solid var(--border); padding: 14px; color: white; border-radius: 4px; box-sizing: border-box; outline: none; }
+        .input-group input:focus { border-color: var(--gold); }
+        .q-text { color: white; font-size: 20px; margin-bottom: 25px; font-weight: bold; line-height: 1.4; }
+        .opt { background: rgba(31,41,55,0.4); border: 1px solid var(--border); padding: 15px; border-radius: 6px; margin-bottom: 10px; cursor: pointer; display: flex; align-items: center; gap: 12px; transition: 0.2s; color: #d1d5db; }
+        .opt:hover { background: rgba(31,41,55,0.8); }
+        .opt.active { border-color: var(--gold); background: rgba(212, 175, 55, 0.1); color: white; }
+        .opt .dot { width: 12px; height: 12px; border: 2px solid #374151; border-radius: 50%; }
+        .opt.active .dot { background: var(--gold); border-color: var(--gold); }
+        .btn { background: #1f2937; color: white; border: 1px solid #374151; padding: 12px 24px; border-radius: 4px; font-family: 'Orbitron'; cursor: pointer; font-size: 10px; transition: 0.2s; }
+        .btn:hover { background: #374151; }
+        .btn.gold { background: var(--gold); color: black; font-weight: bold; border: none; }
+        .btn.gold:hover { background: #b8962d; }
+        .btn:disabled { opacity: 0.3; cursor: default; }
+        .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.9); z-index: 1000; display: none; align-items: center; justify-content: center; backdrop-filter: blur(4px); }
+        .modal-content { background: var(--card); border: 1px solid var(--gold); padding: 30px; border-radius: 8px; width: 320px; text-align: center; }
+        .admin-trigger { position: fixed; bottom: 20px; right: 20px; background: #111827; border: 1px solid #374151; color: #4b5563; padding: 8px 15px; border-radius: 4px; font-size: 9px; cursor: pointer; font-family: Orbitron; transition: 0.2s; }
+        .admin-trigger:hover { color: var(--gold); border-color: var(--gold); }
+        .nav { display: flex; justify-content: space-between; margin-top: 30px; }
+        .q-meta { font-family: Orbitron; font-size: 10px; color: var(--gold); margin-bottom: 15px; }
+        .bar { width: 100%; height: 3px; background: #1f2937; margin-top: 8px; border-radius: 10px; overflow: hidden; }
+        .fill { height: 100%; background: var(--gold); transition: 0.5s cubic-bezier(0.4, 0, 0.2, 1); }
+        
+        /* Admin Styles */
+        .admin-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+        .admin-header h2 { font-family: Orbitron; margin: 0; color: white; font-size: 18px; }
+        .admin-tabs { display: flex; gap: 8px; margin-bottom: 20px; }
+        .tab-btn { flex: 1; padding: 12px; background: #1f2937; border: 1px solid var(--border); color: #6b7280; font-family: Orbitron; font-size: 9px; cursor: pointer; border-radius: 4px; }
+        .tab-btn.active { color: var(--gold); border-color: var(--gold); background: rgba(212, 175, 55, 0.05); }
+        .admin-control-box { display: flex; gap: 10px; margin-bottom: 20px; border: 1px dashed #374151; padding: 15px; border-radius: 4px; }
+        .admin-control-box .btn { flex: 1; }
+        .content-scroll { max-height: 400px; overflow-y: auto; padding-right: 5px; }
+        .content-scroll::-webkit-scrollbar { width: 4px; }
+        .content-scroll::-webkit-scrollbar-thumb { background: #374151; border-radius: 10px; }
+        
+        .result-item-expandable { background: #1f2937; padding: 15px; border-radius: 6px; margin-bottom: 8px; border: 1px solid #374151; }
+        .row-between { display: flex; justify-content: space-between; align-items: center; }
+        .user-info { display: flex; flex-direction: column; }
+        .user-rank { font-family: Orbitron; font-size: 9px; color: var(--gold); }
+        .user-name { color: white; font-weight: bold; font-size: 14px; }
+        .score-pill { background: var(--gold); color: black; font-weight: bold; font-family: Orbitron; font-size: 11px; padding: 4px 10px; border-radius: 100px; }
+        .timestamp-label { font-size: 9px; color: #4b5563; margin-top: 5px; }
+        
+        .ranking-table { width: 100%; border-collapse: collapse; }
+        .ranking-table th { text-align: left; font-family: Orbitron; font-size: 9px; color: #4b5563; padding: 10px; border-bottom: 1px solid #374151; }
+        .ranking-table td { padding: 15px 10px; border-bottom: 1px solid #1f2937; color: #d1d5db; font-size: 13px; }
+        .rank-cell { font-family: Orbitron; color: var(--gold); font-weight: bold; }
+        .score-cell { text-align: right; font-weight: bold; color: white; font-family: Orbitron; }
+        
+        #lock-screen { position: fixed; inset: 0; background: #000; z-index: 2000; display: none; flex-direction: column; align-items: center; justify-content: center; color: white; font-family: Orbitron; }
+    </style>
+</head>
+<body>
+    <div id="admin-login-modal" class="modal-overlay">
+        <div class="modal-content">
+            <h3 style="font-family: Orbitron; color: var(--gold); margin-top: 0;">TERMINAL AUTH</h3>
+            <input type="password" id="admin-pw-input" placeholder="••••••••" style="width:100%; padding:14px; margin:15px 0; background:#000; border:1px solid var(--border); color:var(--gold); text-align:center; border-radius:4px; box-sizing:border-box;">
+            <div id="admin-error" style="color:var(--wrong); font-size:10px; margin-bottom:10px; font-family:Orbitron;"></div>
+            <button class="btn gold" style="width:100%" onclick="checkAdminPw()">ZUGRIFF</button>
+            <button class="btn" style="width:100%; margin-top:8px; border:none; background:transparent; color:#4b5563;" onclick="closeAdminModal()">ABBRECHEN</button>
+        </div>
+    </div>
+
+    <div id="custom-confirm-modal" class="modal-overlay">
+        <div class="modal-content">
+            <h3 style="font-family: Orbitron; color: var(--gold); margin-top:0;">TEST BEENDEN?</h3>
+            <p style="font-size: 13px;">Nach der Übermittlung können keine Antworten mehr geändert werden.</p>
+            <div style="display:flex; gap:10px; margin-top:20px;">
+                <button class="btn gold" style="flex:1" onclick="confirmSubmit()">JA</button>
+                <button class="btn" style="flex:1" onclick="closeSubmitModal()">NEIN</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="lock-screen">
+        <i class="fa-solid fa-lock" style="font-size:40px; color:var(--gold); margin-bottom:20px;"></i>
+        <h2>SYSTEM GESPERRT</h2>
+        <p style="font-size:10px; opacity:0.5;">WARTE AUF FREIGABE DURCH DIE LEITUNG</p>
+    </div>
+
+    <div class="header">
+        <div>SHADOW-SELECTION // BTL-B EVALUATION</div>
+        <div class="timer">RESTZEIT: <span id="timer">10:00</span></div>
+    </div>
+
+    <div class="container" id="quiz-body">
+        <!-- Dynamischer Inhalt -->
+    </div>
+
+    <div class="admin-trigger" onclick="openAdminModal()">ADMIN ACCESS</div>
+</body>
+</html>
